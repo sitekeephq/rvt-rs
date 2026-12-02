@@ -12,7 +12,7 @@ and `NOTICE`, checked by SHA-256. `sitekeep/build-musl.sh` builds the same kind 
 archive (static musl, Docker only, no GitHub Actions):
 
 ```sh
-sitekeep/build-musl.sh amd64        # dist/rvt-rs-v<version>-sitekeep.<rev>-x86_64-unknown-linux-musl.tar.gz
+sitekeep/build-musl.sh amd64        # dist/rvt-rs-v0.27.0+sitekeep.1-x86_64-unknown-linux-musl.tar.gz
 sitekeep/build-musl.sh arm64        # aarch64-unknown-linux-musl
 ```
 
@@ -28,3 +28,8 @@ The branch's crate version is upstream's with build metadata (`0.27.0+sitekeep.1
 so `rvt-ifc --version` prints `rvt 0.27.0+sitekeep.1`. Connect stores that string
 per converted version and converts every stored `.rvt` again when it changes:
 raise the `sitekeep.N` number with every rebuild that changes output.
+
+Measured 2.12.2026 on an Apple Silicon Mac: the amd64 build under emulation takes
+about an hour, and its `rvt-ifc` gives the same elements and bodies as the native
+macOS build of the same commit. A `+` in a release asset name may be rewritten by
+GitHub; check the download URL before pinning it in the Dockerfile.

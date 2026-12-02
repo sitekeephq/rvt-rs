@@ -17,8 +17,8 @@ case "$arch" in
 esac
 root="$(cd "$(dirname "$0")/.." && pwd)"
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -1)"
-rev="$(git -C "$root" rev-parse --short HEAD)"
-name="rvt-rs-v${version}-sitekeep.${rev}-${triple}"
+# The name the image's `rvtrs` stage builds from RVT_RS_VERSION and the triple.
+name="rvt-rs-v${version}-${triple}"
 mkdir -p "$root/$out"
 docker run --rm --platform "linux/$arch" \
   -v "$root:/src" -v "rvt-rs-cargo-$arch:/usr/local/cargo/registry" \
