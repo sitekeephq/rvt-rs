@@ -21,3 +21,10 @@ archive's SHA-256. Switching the image to it (a release on the fork holding the
 two archives, then `RVT_RS_VERSION`, the download URL and both
 `RVT_RS_SHA256_*` in the `rvtrs` stage) is a separate decision: every stored
 `.rvt` version is converted again after the converter changes.
+
+## Version
+
+The branch's crate version is upstream's with build metadata (`0.27.0+sitekeep.1`),
+so `rvt-ifc --version` prints `rvt 0.27.0+sitekeep.1`. Connect stores that string
+per converted version and converts every stored `.rvt` again when it changes:
+raise the `sitekeep.N` number with every rebuild that changes output.
