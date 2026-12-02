@@ -1,0 +1,90 @@
+name: SiteKeep release
+
+# The fork's own release: the static musl `rvt-ifc` archives the SiteKeep
+# image's `rvtrs` stage downloads (rvt-rs-v<version>-<triple>.tar.gz holding
+# rvt-ifc, LICENSE and NOTICE), built by sitekeep/build-musl.sh on native
+# x86_64 and arm64 runners, and attached to a GitHub release with SHA256SUMS.
+#
+#   git tag v0.27.0+sitekeep.2 && git push fork v0.27.0+sitekeep.2
+#
+# The tag must be `v` + the crate version in Cargo.toml. Upstream's publish.yml
+# (crates.io, PyPI, ghcr.io) is not on this branch; see sitekeep/README.md.
+
+on:
+  push:
+    tags: ["v*sitekeep*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build / ${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            os: ubuntu-24.04
+          - arch: arm64
+            os: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the tag names the crate version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          test "$TAG" = "v$version" || { echo "::error::tag $TAG is not v$version (Cargo.toml)"; exit 1; }
+      - name: Build
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: sh sitekeep/build-musl.sh "$ARCH" dist | tee build.log
+      - name: Check the binary's version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: grep -qx "rvt ${TAG#v}" build.log || { echo "::error::rvt-ifc --version is not rvt ${TAG#v}"; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rvt-ifc-${{ matrix.arch }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: GitHub release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: rvt-ifc-*
+          path: dist
+          merge-multiple: true
+      - name: Create the release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          sha256sum -- *.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+          {
+            echo "SiteKeep build of rvt-rs: upstream main plus the fixes in \`git log origin/main..$TAG\` (sitekeep/README.md)."
+            echo
+            echo "Static musl \`rvt-ifc\` for the SiteKeep image (\`rvtrs\` stage). SHA-256:"
+            echo
+            echo '```'
+            cat SHA256SUMS
+            echo '```'
+          } > notes.md
+          gh release create "$TAG" -R "$REPO" --verify-tag --title "$TAG" --notes-file notes.md *.tar.gz SHA256SUMS

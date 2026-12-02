@@ -17,10 +17,27 @@ sitekeep/build-musl.sh arm64        # aarch64-unknown-linux-musl
 ```
 
 It prints `rvt-ifc --version` from inside a plain Debian container and the
-archive's SHA-256. Switching the image to it (a release on the fork holding the
-two archives, then `RVT_RS_VERSION`, the download URL and both
-`RVT_RS_SHA256_*` in the `rvtrs` stage) is a separate decision: every stored
-`.rvt` version is converted again after the converter changes.
+archive's SHA-256.
+
+## Releasing
+
+The SiteKeep image downloads `rvt-ifc` from this fork's GitHub releases
+(`sitekeephq/rvt-rs`). `.github/workflows/sitekeep-release.yml` makes one: push a
+tag `v<crate version>` (for example `v0.27.0+sitekeep.1`) on this branch, and it
+builds both archives with `sitekeep/build-musl.sh` on native x86_64 and arm64
+runners, checks `rvt-ifc --version`, and attaches them with `SHA256SUMS` to a
+release of that tag. The fork is public, so the runs cost nothing.
+
+```sh
+git tag v0.27.0+sitekeep.2 && git push fork sitekeep v0.27.0+sitekeep.2
+```
+
+Then raise `RVT_RS_VERSION` and both `RVT_RS_SHA256_*` in the core `Dockerfile`
+(core `docs/server/revit-models.md`, "Updating our rvt-rs fork").
+
+Upstream's `publish.yml` (crates.io, PyPI, ghcr.io on every `v*` tag) is removed
+on this branch so our tags publish nothing else; drop that deletion again only if
+a rebase conflicts on it.
 
 ## Version
 
