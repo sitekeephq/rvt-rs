@@ -1749,3 +1749,66 @@ pub fn native_tread_landings(
     }
     Ok(drawn)
 }
+
+/// The material each stair run type and landing type among `types` gives the
+/// body of its runs or landings, by the type's ElementId: the `MaterialElem`
+/// ElementId its native record names, read by member name.
+///
+/// - a `StairsRunType` with `m_hasMonolithicSupport` names its run's material
+///   in `m_runMaterialId`; one without, in `m_treadMaterialId`, else
+///   `m_riserMaterialId`;
+/// - a `StairsLandingType` with `m_hasMonolithicSupport` names it in
+///   `m_landingMaterialId`; one without, in `m_treadMaterialId`.
+///
+/// Where the first member holds −1 (no material) the other is taken; a type
+/// whose two members both hold −1 maps to `None`, and one whose record is not
+/// read is absent. Read on a Revit 2027 model whose monolithic run and landing
+/// types name their concrete in `m_runMaterialId` and `m_landingMaterialId`,
+/// and on the R2025 stair models, whose run types hold −1 in every material
+/// member and whose flights Revit's export gives `<Unnamed>`.
+pub fn stair_part_type_materials(
+    rf: &mut RevitFile,
+    types: &BTreeSet<u64>,
+) -> anyhow::Result<BTreeMap<u64, Option<u64>>> {
+    let mut out = BTreeMap::new();
+    if types.is_empty() {
+        return Ok(out);
+    }
+    let options = Options {
+        selected_ids: types.clone(),
+        ..Options::default()
+    };
+    extract_graphs(rf, &options, |record| {
+        let id = record.identity.element_id;
+        if !types.contains(&id) {
+            return Ok(());
+        }
+        let (Some(class), Some(root)) = (
+            record.class_name.as_deref(),
+            record
+                .graph
+                .as_ref()
+                .and_then(|graph| graph.objects.first()),
+        ) else {
+            return Ok(());
+        };
+        let monolithic = root
+            .fields
+            .get("m_hasMonolithicSupport")
+            .and_then(Fv::as_bool)
+            .unwrap_or(false);
+        let members: &[&str] = match (class, monolithic) {
+            ("StairsRunType", true) => &["m_runMaterialId", "m_treadMaterialId"],
+            ("StairsRunType", false) => &["m_treadMaterialId", "m_riserMaterialId"],
+            ("StairsLandingType", true) => &["m_landingMaterialId", "m_treadMaterialId"],
+            ("StairsLandingType", false) => &["m_treadMaterialId", "m_landingMaterialId"],
+            _ => return Ok(()),
+        };
+        let material = members
+            .iter()
+            .find_map(|member| element_id(&root.fields, member).filter(|id| *id > 0));
+        out.insert(id, material);
+        Ok(())
+    })?;
+    Ok(out)
+}

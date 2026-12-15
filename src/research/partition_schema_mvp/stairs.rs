@@ -595,6 +595,77 @@ fn attach_ramp_materials(
     }
 }
 
+/// Give each stair run and landing that has no type material yet the material
+/// its type names for its body
+/// ([`crate::native_stairs::stair_part_type_materials`]): a monolithic type's
+/// run or landing material, a non-monolithic one's tread material. Without it
+/// the flight and the landing slab carry no material, and a viewer draws them
+/// in its default colour while the rest of the stair's concrete shows in its
+/// material's. A part whose type names none takes `<Unnamed>`, as Revit's
+/// export gives the flights of the R2025 stair models, whose run types name
+/// none. A part whose type is not known (no [`TYPE_ID_FIELD`]) or not read, or
+/// whose material's name is not read, is left alone; nothing here can fail
+/// the read.
+pub(super) fn attach_stair_part_materials(
+    rf: &mut RevitFile,
+    revit_version: u32,
+    products: &mut [DecodedElement],
+) {
+    let is_part = |element: &DecodedElement| {
+        matches!(element.class.as_str(), "StairsRun" | "StairsLanding")
+            && !element
+                .fields
+                .iter()
+                .any(|(name, _)| name == TYPE_MATERIAL_FIELD)
+    };
+    let type_of = |element: &DecodedElement| {
+        element.fields.iter().find_map(|(name, value)| match value {
+            InstanceField::ElementId { id, .. } if name == TYPE_ID_FIELD => Some(u64::from(*id)),
+            _ => None,
+        })
+    };
+    let types: BTreeSet<u64> = products
+        .iter()
+        .filter(|element| is_part(element))
+        .filter_map(type_of)
+        .collect();
+    if types.is_empty() {
+        return;
+    }
+    let Ok(type_materials) = crate::native_stairs::stair_part_type_materials(rf, &types) else {
+        return;
+    };
+    if type_materials.is_empty() {
+        return;
+    }
+    let names = crate::elem_table::parse_records(rf)
+        .map(|records| crate::elem_table::declared_ids(&records))
+        .ok()
+        .and_then(|declared| {
+            crate::partition_materials::scan_material_names(rf, revit_version, &declared).ok()
+        })
+        .unwrap_or_default();
+    for element in products.iter_mut() {
+        if !is_part(element) {
+            continue;
+        }
+        let name = match type_of(element).and_then(|type_id| type_materials.get(&type_id)) {
+            None => None,
+            Some(None) => Some(crate::partition_type_materials::UNNAMED_MATERIAL.to_string()),
+            Some(Some(material)) => u32::try_from(*material)
+                .ok()
+                .and_then(|material| names.get(&material))
+                .filter(|name| !name.trim().is_empty())
+                .cloned(),
+        };
+        if let Some(name) = name {
+            element
+                .fields
+                .push((TYPE_MATERIAL_FIELD.into(), InstanceField::String(name)));
+        }
+    }
+}
+
 pub(super) fn attach_railing_lengths(
     rf: &mut RevitFile,
     revit_version: u32,

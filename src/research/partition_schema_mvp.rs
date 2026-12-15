@@ -1013,6 +1013,8 @@ pub fn recover_partition_schema_mvp(
     rf.report_recovery_section(69, RECOVERY_SECTIONS);
     // --- Curtain mullions' and panels' materials, from their types (RE-166, B66) ---
     attach_curtain_materials(rf, revit_version, &mut out.products);
+    // --- Stair runs' and landings' materials, from their types ---
+    attach_stair_part_materials(rf, revit_version, &mut out.products);
 
     rf.report_recovery_section(70, RECOVERY_SECTIONS);
     // --- Rendered content (RPC, planting) is `<Unnamed>` (RE-202, #355) ---
