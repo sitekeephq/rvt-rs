@@ -141,6 +141,15 @@ pub struct ExportOptions {
     /// Off by default: a real project's site gives its building's address
     /// away, and reading it is a pass over the file's records.
     pub site: bool,
+    /// Take the body from every element the 3D view of this name hides
+    /// with "Hide in View > Elements", and from the parts of each such whole,
+    /// and mark them `HiddenInView` (`rvt-ifc --hidden-in-view`,
+    /// [`hidden_in_view`](super::hidden_in_view)). `{3D}` is Revit's default
+    /// 3D view. The elements keep their entity and properties. A view that is
+    /// missing or not read changes nothing and is reported in
+    /// [`ExportDiagnostics::hidden_in_view`]. `None` (the default) reads no
+    /// view.
+    pub hidden_in_view: Option<String>,
 }
 
 impl Default for ExportOptions {
@@ -158,6 +167,7 @@ impl Default for ExportOptions {
             element_provenance: false,
             export_decisions: false,
             site: false,
+            hidden_in_view: None,
         }
     }
 }
@@ -255,6 +265,14 @@ impl ExportOptions {
     #[must_use]
     pub fn with_site(mut self, site: bool) -> Self {
         self.site = site;
+        self
+    }
+
+    /// The 3D view whose hidden elements lose their body; `None` reads no
+    /// view.
+    #[must_use]
+    pub fn with_hidden_in_view(mut self, view: Option<String>) -> Self {
+        self.hidden_in_view = view;
         self
     }
 }
@@ -443,6 +461,26 @@ pub enum ExportNote {
     /// that offset, which this export does not, so the building lands that far
     /// from where that export places it (#2218). The note carries no value.
     SiteOffsetNotWritten,
+    /// The elements the 3D view `view` hides lost their body
+    /// ([`ExportOptions::hidden_in_view`]).
+    #[non_exhaustive]
+    HiddenInView {
+        /// The view asked for.
+        view: String,
+        /// ElementIds the view lists as hidden.
+        listed: usize,
+        /// Exported elements whose body was taken: those listed and their
+        /// parts.
+        hidden: usize,
+    },
+    /// The view was not found or not read: nothing was hidden.
+    #[non_exhaustive]
+    HiddenInViewSkipped {
+        /// The view asked for.
+        view: String,
+        /// The reason.
+        error: String,
+    },
 }
 
 impl ExportNote {
@@ -455,6 +493,23 @@ impl ExportNote {
             Self::RoomPhaseFallback { rooms, .. } => Self::RoomPhaseFallback {
                 phase: crate::redact::ANONYMIZED.to_string(),
                 rooms: *rooms,
+            },
+            Self::HiddenInView {
+                view,
+                listed,
+                hidden,
+            } => Self::HiddenInView {
+                view: anonymized_view(view),
+                listed: *listed,
+                hidden: *hidden,
+            },
+            Self::HiddenInViewSkipped { view, error } => Self::HiddenInViewSkipped {
+                view: anonymized_view(view),
+                error: if view == super::hidden_in_view::DEFAULT_3D_VIEW {
+                    error.clone()
+                } else {
+                    error.replace(&format!("{view:?}"), crate::redact::ANONYMIZED)
+                },
             },
             other => other.clone(),
         }
@@ -475,7 +530,8 @@ impl ExportNote {
             | Self::RevitPropertySetsSkipped { error }
             | Self::RevitSetPlacementSkipped { error }
             | Self::MultistoryStairsSkipped { error }
-            | Self::EmbedHostBodiesSkipped { error } => Some(error),
+            | Self::EmbedHostBodiesSkipped { error }
+            | Self::HiddenInViewSkipped { error, .. } => Some(error),
             _ => None,
         }
     }
@@ -604,7 +660,29 @@ impl fmt::Display for ExportNote {
                 f,
                 "the project's internal origin sits away from its shared origin: Revit's shared-coordinates export moves the site by that offset, which this export does not, so the building lands that far from where that export places it"
             ),
+            Self::HiddenInView {
+                view,
+                listed,
+                hidden,
+            } => write!(
+                f,
+                "{hidden} element(s) hidden in the 3D view {view:?} written without a body ({listed} ElementId(s) listed hidden in the view)"
+            ),
+            Self::HiddenInViewSkipped { view, error } => write!(
+                f,
+                "elements hidden in the 3D view {view:?} drawn as usual: {error}"
+            ),
         }
+    }
+}
+
+/// A view name for an anonymized note: the default view's name, which Revit
+/// gives it, is kept.
+fn anonymized_view(view: &str) -> String {
+    if view == super::hidden_in_view::DEFAULT_3D_VIEW {
+        view.to_string()
+    } else {
+        crate::redact::ANONYMIZED.to_string()
     }
 }
 
@@ -674,10 +752,12 @@ pub fn run_export_with_limits(
 /// 4. the bodies drawn from saved graphics, for the Document and
 ///    DiagnosticProxies kinds;
 /// 5. Revit's parameter sets and their placement, when asked;
-/// 6. the base quantities left out, when asked;
-/// 7. the log of per-element decisions in the diagnostics, when asked, from the
+/// 6. the bodies taken from the elements a named 3D view hides, when asked
+///    ([`ExportOptions::hidden_in_view`]);
+/// 7. the base quantities left out, when asked;
+/// 8. the log of per-element decisions in the diagnostics, when asked, from the
 ///    decisions step 2 made and the final model;
-/// 8. the unread streams recorded in the diagnostics, which steps 4 and 5 may
+/// 9. the unread streams recorded in the diagnostics, which steps 4 and 5 may
 ///    have added to.
 ///
 /// The saved graphics, the parameter sets and the placement only add to the
@@ -787,6 +867,17 @@ fn run_export_steps(
         super::multistory_stairs::read(rf, &model)
     } else {
         Ok(None)
+    };
+
+    // The view's hidden elements, read here for the same reason as the stairs
+    // above, and applied once every step below has set the bodies.
+    let hidden_in_view = match (&options.hidden_in_view, options.kind) {
+        (Some(_), ExportKind::Placeholder) | (None, _) => None,
+        (Some(view), _) => {
+            let read = super::hidden_in_view::read(rf, view);
+            control.check()?;
+            Some((view.clone(), read))
+        }
     };
 
     let scope = match (options.kind, options.saved_meshes) {
@@ -1022,6 +1113,33 @@ fn run_export_steps(
                 error: format!("{error:#}"),
             });
         }
+    }
+
+    // After every step that sets, moves or copies a body: a hidden whole's
+    // parts and a hidden stair's copies lose theirs too.
+    if let Some((asked, read)) = hidden_in_view {
+        let entry = match read {
+            Ok((view, hidden)) => {
+                let entry = super::hidden_in_view::apply(&mut model, &asked, &view, &hidden);
+                if entry.hidden > 0 {
+                    recount_exported(&mut diagnostics, &model);
+                }
+                notes.push(ExportNote::HiddenInView {
+                    view: asked.clone(),
+                    listed: entry.listed,
+                    hidden: entry.hidden,
+                });
+                entry
+            }
+            Err(entry) => {
+                notes.push(ExportNote::HiddenInViewSkipped {
+                    view: asked.clone(),
+                    error: entry.reason.clone().unwrap_or_default(),
+                });
+                *entry
+            }
+        };
+        diagnostics.hidden_in_view = Some(entry);
     }
 
     if options.no_base_quantities {

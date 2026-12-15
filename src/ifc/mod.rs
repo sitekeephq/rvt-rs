@@ -95,6 +95,7 @@ pub mod family_extrusions;
 mod family_revolutions;
 pub mod from_decoded;
 pub mod gltf;
+pub mod hidden_in_view;
 mod mesh_volume;
 mod mesh_wall_quantities;
 mod multistory_stairs;
@@ -508,6 +509,13 @@ pub struct ExportDiagnostics {
     /// they were.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room_phase_fallback: Option<RoomPhaseFallback>,
+    /// The view `rvt-ifc --hidden-in-view` names
+    /// ([`ExportOptions::hidden_in_view`]) and the elements whose body the
+    /// export took because that view hides them, or why it took none. Present
+    /// only when a view was asked for; absent otherwise, so every other
+    /// export's diagnostics are the bytes they were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_in_view: Option<hidden_in_view::HiddenInView>,
 }
 
 /// The rooms an export with no phase named writes from an earlier phase,
@@ -563,7 +571,8 @@ impl ExportDiagnostics {
     /// names `Level 1`, `Material 1` and so on in their order, and each
     /// skipped element's sample name, which can name its family and type,
     /// `element-<ElementId>`, and the phase a left-out room sits in, here, in
-    /// [`Self::room_phase_fallback`] and in the log of decisions ([`export_decisions::ExportDecisionLog::anonymize`]:
+    /// [`Self::room_phase_fallback`], the name of a view other than `{3D}` in
+    /// [`Self::hidden_in_view`], and in the log of decisions ([`export_decisions::ExportDecisionLog::anonymize`]:
     /// the phase named in the detail of a left-out room's entry, and any other
     /// detail that is not a code rvt-rs writes). The warning listing "Export to IFC As" values
     /// the export does not apply keeps their count and drops the values,
@@ -603,6 +612,9 @@ impl ExportDiagnostics {
         }
         if let Some(fallback) = self.room_phase_fallback.as_mut() {
             fallback.phase = ANONYMIZED.to_string();
+        }
+        if let Some(hidden) = self.hidden_in_view.as_mut() {
+            hidden.anonymize();
         }
         if let Some(log) = self.export_decisions.as_mut() {
             log.anonymize();
@@ -5259,6 +5271,7 @@ pub(crate) fn build_export_diagnostics_and_decisions(
         formats_latest_integrity,
         export_decisions: None,
         room_phase_fallback,
+        hidden_in_view: None,
     };
     record_unread_streams(&mut diagnostics, rf.unread_streams());
     record_work_budget_stops(&mut diagnostics, rf.budget_stops());
