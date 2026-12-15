@@ -50,7 +50,8 @@ impl From<CliExportQualityMode> for ExportQualityMode {
         rvt-ifc model.rvt --diagnostics out.diagnostics.json --element-provenance   list where each element was read from\n  \
         rvt-ifc model.rvt --diagnostics out.diagnostics.json --export-decisions   list why each element was left out\n  \
         rvt-ifc model.rvt --mode geometry\n  \
-        rvt-ifc model.rvt --phase \"Working Drawings\"   export that phase exactly, not the last\n\n\
+        rvt-ifc model.rvt --phase \"Working Drawings\"   export that phase exactly, not the last\n  \
+        rvt-ifc model.rvt --hidden-in-view    no body for the elements hidden in the {3D} view\n\n\
         SOURCE_DATE_EPOCH (Unix seconds) sets the time the IFC header and owner\n\
         history record, so two exports of the same file are the same bytes.\n\n\
         Exit status 3: a resource limit kept part of the file from being read, so\n\
@@ -233,6 +234,21 @@ struct Args {
     /// unknown phase is an error that lists the file's phases (RE-326).
     #[arg(long, value_name = "NAME|ID", conflicts_with = "placeholder")]
     phase: Option<String>,
+    /// Write the elements the 3D view of this name hides ("Hide in View >
+    /// Elements") without a body, as Revit draws them in that view: each
+    /// keeps its entity and properties and carries `HiddenInView`, and the
+    /// parts of a hidden stair or curtain wall go with it. With no value, the
+    /// default 3D view `{3D}`. Hidden categories, filters and the view's
+    /// phase are not applied. A view that is missing or not read changes
+    /// nothing; the diagnostics' `hidden_in_view` says why.
+    #[arg(
+        long,
+        value_name = "VIEW",
+        num_args = 0..=1,
+        default_missing_value = "{3D}",
+        conflicts_with = "placeholder"
+    )]
+    hidden_in_view: Option<String>,
     /// Raise the stream, inflate and walker-scan limits for large models:
     /// streams up to 2 GiB, 8 GiB inflated. A model whose largest partition
     /// is 1 GiB stored needs several GB of memory.
@@ -460,6 +476,7 @@ fn export_options(args: &Args) -> ExportOptions {
         .with_site(args.site)
         .with_no_base_quantities(args.no_base_quantities)
         .with_phase(args.phase.clone())
+        .with_hidden_in_view(args.hidden_in_view.clone())
         .with_element_provenance(args.element_provenance)
         .with_export_decisions(args.export_decisions)
 }

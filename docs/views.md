@@ -45,6 +45,23 @@ A viewport turned on its sheet (orientation other than 0), a view whose crop
 region is off and a viewport whose crop box is not read have no centre here:
 the turn and the uncropped extent are not measured.
 
+## Hidden elements of a 3D view (`rvt-ifc --hidden-in-view`)
+
+A 3D view's `DBView3d` graph embeds a `HiddenElementsViewSettings` object
+whose `m_hiddenElements` lists the ElementIds hidden one by one in that view
+("Hide in View > Elements"); `m_foreignElements` beside it names elements of
+linked models, and `HideElementsMgr` the elements hidden with another
+(both empty on the Revit 2027 project measured). Revit's default 3D view is the view
+whose root has `m_named` false and whose name is `{3D}`, also in a Turkish
+Revit; a workshared model adds a `{3D - user}` view per user, unnamed too.
+`rvt-ifc --hidden-in-view` reads these records through a stable,
+crate-private reader (`rvt::ifc::hidden_in_view`), not through this research
+module, so it needs no `unstable-research` feature; see
+`docs/export-diagnostics.md` for what the export does with them. Measured on
+one Revit 2027 project (three ElementIds hidden in `{3D}`, two of them
+exported elements) and one Revit 2022 project (one ElementId hidden, not an
+exported element).
+
 ## Usage
 
 ```rust

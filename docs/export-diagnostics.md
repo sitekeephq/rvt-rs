@@ -45,6 +45,29 @@ rvt-ifc model.rvt -o diagnostic.ifc --diagnostic-proxies \
   --diagnostics diagnostic.json
 ```
 
+The elements a 3D view hides one by one ("Hide in View > Elements") are
+written without a body when the view is named, `{3D}` (Revit's default 3D view)
+when no name follows the switch:
+
+```bash
+rvt-ifc model.rvt -o model.ifc --diagnostics model.diagnostics.json --hidden-in-view
+rvt-ifc model.rvt -o model.ifc --hidden-in-view "Coordination 3D"
+```
+
+Each such element keeps its entity, properties and relations, carries
+`HiddenInView` (the view's name) in `RvtElementRecordGeometry`, and has no
+`Representation`; the parts of a hidden whole (`IfcRelAggregates`: a stair's
+runs and landings, a curtain wall's panels and mullions, a ramp's flight) go
+with it. The list is the `m_hiddenElements` of the `HiddenElementsViewSettings`
+the view's `DBView3d` record embeds, with the root's
+`m_explicitlyHiddenElements`. The view is matched by its name, exactly, among
+the 3D views that are not templates; for `{3D}`, where no view has that name,
+the one 3D view Revit named itself (`m_named` false) is taken, and with several
+such views (one `{3D - user}` per user of a workshared model) none is. Hidden
+categories, view filters, the view's phase and its section box are not read.
+`hidden_in_view` (below) says what was done; a missing view or a record without
+the list changes nothing, and the export never fails on it.
+
 Where each element was read from is a list of the file's keyed elements,
 up to the 250,000 the table lists, so it is off unless asked for (#1325):
 
@@ -829,6 +852,7 @@ Important nested fields:
 | `decoded.wall_curve_lengths_feet` | object | The length of each exported wall's native curve in feet, by ElementId (RE-252): one of the two lengths Revit's export may write as the wall's `Qto_WallBaseQuantities.Length`. `tools/re/qtos_vs_ifc.py` reads it to count apart a wall whose two lengths differ. It is not written in the IFC file, and is absent when no wall has one. |
 | `decoded.walls_type_confirmed` | array | The ElementIds of the exported walls whose native `SWall` record names the type the export gives them (RE-253). Where Revit's export gives such a wall another type, `tools/re/qtos_vs_ifc.py` counts its differing `Width` apart. Not written in the IFC file; absent when there is none. |
 | `room_phase_fallback` | object | Present only where no phase was named and the project's last phase holds no room, so the export writes the rooms of the latest phase that holds any (#1359, see `room_not_in_export_phase` above). `phase` (string) is that phase's name, or `ElementId <n>`; `--anonymize` replaces it. `rooms` (integer) counts its placed rooms, each once. Absent in every other export. |
+| `hidden_in_view` | object | Present only with `rvt-ifc --hidden-in-view` (`ExportOptions::with_hidden_in_view`). `view` (string) is the view asked for; `status` is `applied`, `view_not_found` or `not_read`; `view_id` the ElementId of the view taken and `view_name` its name where it is not the one asked for; `listed` how many ElementIds the view lists as hidden, exported or not (a survey point or an annotation is listed and not exported); `hidden` how many exported elements lost their body, the listed ones and the parts of the wholes among them, and `element_ids` their ElementIds; `reason` why nothing was hidden, for the other statuses. `--anonymize` replaces a view name other than `{3D}`. Absent in every other export. |
 | `export_decisions` | object | Present only with `rvt-ifc --export-decisions` (see Export decisions above). Each fail-closed decision behind `skipped` and the `exported` body and outline counts, one entry per element, with a stage, a reason code and where the evidence was read; bounded at 5,000 entries a reason with the rest counted in `dropped`. The `skipped` counts are made from the same decisions. Not written in the IFC file. |
 | `export_decisions.cap_per_reason` | integer | The most entries the log keeps of one reason, which is `MAX_DECISIONS_PER_REASON` (5,000) in every log the export writes; the `element_record_frame_stopped` reason shares its 5,000 among its five stages, 1,000 each (#1389). Present only with `rvt-ifc --export-decisions`. |
 | `export_decisions.dropped` | integer | How many decisions the cap left out altogether, over every reason and every stage: the total of the `dropped` that `reasons` gives each reason, whose kept entries are in `entries`. Present only with `rvt-ifc --export-decisions`. |
