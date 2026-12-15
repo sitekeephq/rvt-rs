@@ -2549,10 +2549,15 @@ fn layer_material_index(band: &LayerBand, name: &str, materials: &mut Vec<Materi
 /// rvt-rs writes a layer set for (143 of 143 single materials, 823 of 824
 /// constituent sets with the same materials, order and names).
 ///
+/// A floor, roof or ceiling whose stacked layers gave it no layer set, its
+/// body not being an extrusion they can lie on (a body from the saved
+/// graphics mesh, or one whose thickness the layers do not add up to), takes
+/// them the same way, top layer first: without them it would carry no
+/// material at all.
+///
 /// Left alone: an element with a layer set, a material, a profile set or a
-/// constituent set already (`taken`), a floor's, roof's or ceiling's
-/// stacked layers, and a type with any layer whose material name is not
-/// read.
+/// constituent set already (`taken`), and a type with any layer whose
+/// material name is not read.
 fn layer_materials_without_layer_sets(
     entities: &mut [entities::IfcEntity],
     element_layers: &std::collections::BTreeMap<u32, ElementLayers>,
@@ -2584,7 +2589,6 @@ fn layer_materials_without_layer_sets(
         let id = type_guid.as_deref().and_then(|tag| tag.parse::<u32>().ok());
         let Some(layers) = id
             .and_then(|id| element_layers.get(&id))
-            .filter(|layers| !layers.stacked)
             .map(|layers| &layers.layers)
             .or_else(|| id.and_then(|id| unplaced_wall_layers.get(&id)))
             .filter(|layers| !layers.is_empty())

@@ -23,6 +23,11 @@
 //! styles (RE-206). Revit's export writes "Default Wall" for every one, 5 to
 //! 9 a model; each must have Revit's set.
 //!
+//! The stair flights of the R2025 stair models take the material their run
+//! type names for its body, `<Unnamed>` there, and their sloped roofs their
+//! type's structure-layer material, "Default Roof", as Revit's export does;
+//! rvt-rs had written neither with any material.
+//!
 //! Runs against `RVT_PROJECT_CORPUS_DIR` (the model) and
 //! `../IFC Exports/2024_Core_Interior_slim.ifc` (Revit's export), and
 //! `RVT_R2025_DIR` (or `RVT_PROJECT_CORPUS_DIR/r2025/`, the R2025 models and
@@ -281,6 +286,98 @@ fn r2025_walls_take_their_category_material() {
     assert!(
         differing.is_empty(),
         "every R2025 wall has Revit's material set; {} of {walls} differ (model, tag, rvt-rs, Revit): {differing:?}",
+        differing.len()
+    );
+}
+
+/// One element whose material set differs from Revit's: model, tag, rvt-rs's
+/// set (if it relates one) and Revit's.
+type Differing = (String, String, Option<BTreeSet<String>>, BTreeSet<String>);
+
+/// Every element of `classes` in every R2025 model with a reference export
+/// that has not Revit's set of material names, and how many Revit relates.
+fn r2025_differing(dir: &std::path::Path, classes: &[&str]) -> (usize, Vec<Differing>) {
+    let Ok(listing) = std::fs::read_dir(dir) else {
+        return (0, Vec::new());
+    };
+    let mut models: Vec<PathBuf> = listing
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|path| path.extension().is_some_and(|ext| ext == "rvt"))
+        .filter(|path| path.with_extension("ifc").exists())
+        .collect();
+    models.sort();
+    let (mut related, mut differing) = (0usize, Vec::new());
+    for rvt in &models {
+        let mut rf = RevitFile::open(rvt).expect("open");
+        let result = RvtDocExporter
+            .export_with_diagnostics(&mut rf)
+            .expect("export");
+        let step = write_step(&result.model);
+        let reference = std::fs::read_to_string(rvt.with_extension("ifc")).expect("reference IFC");
+        for class in classes {
+            let ours = materials_by_tag(&step, class);
+            for (tag, names) in materials_by_tag(&reference, class) {
+                related += 1;
+                if ours.get(&tag) != Some(&names) {
+                    differing.push((
+                        rvt.file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                        tag.clone(),
+                        ours.get(&tag).cloned(),
+                        names,
+                    ));
+                }
+            }
+        }
+    }
+    (related, differing)
+}
+
+/// A stair flight takes the material its run type names for its body, and
+/// `<Unnamed>` where the type names none, as Revit's export gives each flight
+/// of the R2025 stair models (13 to 17), whose run types name none. Before
+/// the run type was read, the flights of 13, 14, 16 and 17 carried no
+/// material at all, and a viewer drew them in its default colour.
+#[test]
+fn r2025_stair_flights_take_their_run_type_material() {
+    let Some(dir) = r2025_dir() else {
+        eprintln!("skipping: RVT_R2025_DIR is not set");
+        return;
+    };
+    let (flights, differing) = r2025_differing(&dir, &["IFCSTAIRFLIGHT"]);
+    if flights == 0 {
+        eprintln!("skipping: no R2025 stair model with a reference export");
+        return;
+    }
+    assert!(
+        flights >= 5,
+        "Revit's exports relate the flights of the five stair models"
+    );
+    assert!(
+        differing.is_empty(),
+        "every R2025 stair flight has Revit's material set; {} of {flights} differ (model, tag, rvt-rs, Revit): {differing:?}",
+        differing.len()
+    );
+}
+
+/// A roof drawn along its slope, whose layers do not lie on its body, takes
+/// its type's structure-layer material: Revit's export gives every roof of
+/// the R2025 models "Default Roof", which rvt-rs left without a material.
+#[test]
+fn r2025_sloped_roofs_take_their_layer_material() {
+    let Some(dir) = r2025_dir() else {
+        eprintln!("skipping: RVT_R2025_DIR is not set");
+        return;
+    };
+    let (roofs, differing) = r2025_differing(&dir, &["IFCROOF"]);
+    if roofs == 0 {
+        eprintln!("skipping: no R2025 model with a reference export");
+        return;
+    }
+    assert!(
+        differing.is_empty(),
+        "every R2025 roof has Revit's material set; {} of {roofs} differ (model, tag, rvt-rs, Revit): {differing:?}",
         differing.len()
     );
 }

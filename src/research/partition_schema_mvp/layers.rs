@@ -180,7 +180,10 @@ pub(super) fn materials_and_names(
 /// Give each floor, building pad, roof and ceiling its type's layers, top
 /// first, each with its material's shading (RE-57), where they add up to its
 /// record box's height: the plate is then exactly its layers. A roof drawn
-/// along its slope (RE-56) is left out.
+/// along its slope (RE-56) is left out of that. Such a roof, and a floor,
+/// pad, roof or ceiling whose box is not its layers' (sloped, shape-edited,
+/// drawn from its saved mesh), takes its type's body material instead
+/// ([`attach_layer_body_material`]), so that it does not go without one.
 pub(super) fn attach_slab_layers(
     rf: &mut RevitFile,
     revit_version: u32,
@@ -197,9 +200,7 @@ pub(super) fn attach_slab_layers(
         })
     };
     elements.retain(|element| {
-        STACKED_LAYER_CLASSES.contains(&element.class.as_str())
-            && type_of(element).is_some()
-            && roof_slope_from_fields(&element.fields).is_none()
+        STACKED_LAYER_CLASSES.contains(&element.class.as_str()) && type_of(element).is_some()
     });
     if elements.is_empty() {
         return;
@@ -253,6 +254,10 @@ pub(super) fn attach_slab_layers(
             })
             .collect();
         let type_layers = &type_layers;
+        if roof_slope_from_fields(&element.fields).is_some() {
+            attach_layer_body_material(element, type_layers, &names);
+            continue;
+        }
         // B41: a ceiling's finish, its finish layers' materials. It is the
         // type's, so it does not wait on the height check below.
         if element.class == "Ceiling" {
@@ -291,6 +296,7 @@ pub(super) fn attach_slab_layers(
             ));
         }
         if !height.is_some_and(|h| (h - total).abs() <= SLAB_LAYER_HEIGHT_TOLERANCE_FEET) {
+            attach_layer_body_material(element, type_layers, &names);
             continue;
         }
         let bands = layer_bands_field(type_layers, &appearances, &names);
@@ -298,6 +304,56 @@ pub(super) fn attach_slab_layers(
             element.fields.push((SLAB_LAYERS_FIELD.into(), bands));
         }
     }
+}
+
+/// Give `element`, a floor, pad, roof or ceiling whose layers cannot be laid
+/// on its body, the material of its type's body as its one type material
+/// ([`TYPE_MATERIAL_FIELD`]), where it has none yet: the material of its
+/// structure layer ([`body_layer_material`]). The body is still written, as a
+/// mesh or a solid that is not its layers; without this it would carry no
+/// material at all, and a viewer would draw it in its default colour.
+fn attach_layer_body_material(
+    element: &mut DecodedElement,
+    layers: &[crate::partition_compound_structure::CompoundLayer],
+    names: &BTreeMap<u32, String>,
+) {
+    if element
+        .fields
+        .iter()
+        .any(|(name, _)| name == TYPE_MATERIAL_FIELD)
+    {
+        return;
+    }
+    if let Some(name) = body_layer_material(layers).and_then(|material| names.get(&material)) {
+        element.fields.push((
+            TYPE_MATERIAL_FIELD.into(),
+            InstanceField::String(name.clone()),
+        ));
+    }
+}
+
+/// The material of a layered type's body: that of its first structure layer
+/// (function 1) that names one, as Revit's Structural Material parameter of a
+/// floor or roof type takes it; else that of its thickest layer that names
+/// one, the first of equal ones. `None` when no layer names a material.
+fn body_layer_material(
+    layers: &[crate::partition_compound_structure::CompoundLayer],
+) -> Option<u32> {
+    layers
+        .iter()
+        .find(|layer| layer.function == 1 && layer.material.is_some())
+        .or_else(|| {
+            layers.iter().filter(|layer| layer.material.is_some()).fold(
+                None,
+                |best: Option<&crate::partition_compound_structure::CompoundLayer>, layer| {
+                    match best {
+                        Some(best) if best.width_feet >= layer.width_feet => Some(best),
+                        _ => Some(layer),
+                    }
+                },
+            )
+        })
+        .and_then(|layer| layer.material)
 }
 
 /// The names of the materials of `layers`' finish layers (functions 4 and
