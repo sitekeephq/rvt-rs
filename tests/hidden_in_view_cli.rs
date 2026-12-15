@@ -80,7 +80,8 @@ fn tags(step: &str) -> std::collections::BTreeMap<String, String> {
         let Some((_, args)) = body.split_once('(') else {
             continue;
         };
-        let (mut fields, mut current, mut quoted, mut depth) = (Vec::new(), String::new(), false, 0);
+        let (mut fields, mut current, mut quoted, mut depth) =
+            (Vec::new(), String::new(), false, 0);
         for c in args.chars() {
             match c {
                 '\'' => quoted = !quoted,
@@ -145,7 +146,9 @@ fn elements_hidden_in_a_real_view_lose_their_body_only() {
         }
     }
     assert_eq!(
-        asked.matches("IFCPROPERTYSINGLEVALUE('HiddenInView'").count(),
+        asked
+            .matches("IFCPROPERTYSINGLEVALUE('HiddenInView'")
+            .count(),
         count
     );
     assert_eq!(

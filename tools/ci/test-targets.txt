@@ -156,6 +156,7 @@ real      walker_to_ifc_integration        corpus=samples,project needs:samples=
 real      wall_profile_openings            corpus=project
 
 cli       cli_ergonomics                   corpus=none,samples needs:samples=a_closed_stdout_pipe_is_a_quiet_exit
+cli       hidden_in_view_cli               corpus=none
 cli       cli_real_files                   corpus=samples,project needs:samples=history_ends_,analyze_identity_,diff_finds_,write_round_trips_,analyze_redact_,doc_redact_ needs:project=ifc_compare_,ifc_phase_
 cli       parameter_diagnostics            corpus=project
 cli       reproducible_outputs             corpus=none
