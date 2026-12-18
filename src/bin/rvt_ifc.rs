@@ -51,7 +51,8 @@ impl From<CliExportQualityMode> for ExportQualityMode {
         rvt-ifc model.rvt --diagnostics out.diagnostics.json --export-decisions   list why each element was left out\n  \
         rvt-ifc model.rvt --mode geometry\n  \
         rvt-ifc model.rvt --phase \"Working Drawings\"   export that phase exactly, not the last\n  \
-        rvt-ifc model.rvt --hidden-in-view    no body for the elements hidden in the {3D} view\n\n\
+        rvt-ifc model.rvt --hidden-in-view    no body for the elements hidden in the {3D} view\n  \
+        rvt-ifc model.rvt --views-json views.json   list the 3D views and what each hides\n\n\
         SOURCE_DATE_EPOCH (Unix seconds) sets the time the IFC header and owner\n\
         history record, so two exports of the same file are the same bytes.\n\n\
         Exit status 3: a resource limit kept part of the file from being read, so\n\
@@ -249,6 +250,20 @@ struct Args {
         conflicts_with = "placeholder"
     )]
     hidden_in_view: Option<String>,
+    /// Write the project's 3D views to this JSON file: every 3D view that is
+    /// not a template, with its camera and the GlobalIds of the exported
+    /// elements it hides (elements hidden in the view, categories turned
+    /// off), and the view to open: the first 3D view of the Publish
+    /// Settings, else the Starting View where it is 3D, else `{3D}`
+    /// (`docs/views.md`). The IFC is not changed. The view's phase, filters
+    /// and section box are not applied. Names are the project's own text, so
+    /// it is not written with --anonymize.
+    #[arg(
+        long,
+        value_name = "PATH",
+        conflicts_with_all = ["placeholder", "anonymize"]
+    )]
+    views_json: Option<PathBuf>,
     /// Raise the stream, inflate and walker-scan limits for large models:
     /// streams up to 2 GiB, 8 GiB inflated. A model whose largest partition
     /// is 1 GiB stored needs several GB of memory.
@@ -319,6 +334,7 @@ fn run(args: Args) -> anyhow::Result<()> {
     )?;
     let model = run.model;
     let diagnostics = run.diagnostics;
+    let views = run.views;
     for note in &run.notes {
         // The room fallback names a phase, the project's own text.
         if args.anonymize {
@@ -422,6 +438,18 @@ fn run(args: Args) -> anyhow::Result<()> {
     if let Some(diagnostics_path) = &args.diagnostics {
         write_diagnostics_sidecar(diagnostics_path, &diagnostics, args.anonymize)?;
     }
+    if let (Some(views_path), Some(views)) = (&args.views_json, &views) {
+        let json = serde_json::to_vec_pretty(views)?;
+        std::fs::write(views_path, &json)?;
+        let default = views
+            .default()
+            .map_or("none".to_string(), |view| format!("{:?}", view.name));
+        eprintln!(
+            "rvt-ifc: wrote {} 3D views (default {default}) to {}",
+            views.views.len(),
+            views_path.display()
+        );
+    }
     if let (Some(observation_path), Some(step)) = (&args.observation, &observed_step) {
         write_observation(
             observation_path,
@@ -477,6 +505,7 @@ fn export_options(args: &Args) -> ExportOptions {
         .with_no_base_quantities(args.no_base_quantities)
         .with_phase(args.phase.clone())
         .with_hidden_in_view(args.hidden_in_view.clone())
+        .with_views(args.views_json.is_some())
         .with_element_provenance(args.element_provenance)
         .with_export_decisions(args.export_decisions)
 }

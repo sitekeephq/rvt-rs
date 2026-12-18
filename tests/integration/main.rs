@@ -133,6 +133,8 @@ mod project_corpus_smoke;
 mod project_count_fixtures;
 #[path = "../proxy_ports.rs"]
 mod proxy_ports;
+#[path = "../publish_set_views.rs"]
+mod publish_set_views;
 #[path = "../railing_type.rs"]
 mod railing_type;
 #[path = "../re15_geometry_invariants.rs"]
