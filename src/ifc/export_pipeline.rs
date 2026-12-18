@@ -150,6 +150,13 @@ pub struct ExportOptions {
     /// [`ExportDiagnostics::hidden_in_view`]. `None` (the default) reads no
     /// view.
     pub hidden_in_view: Option<String>,
+    /// List the project's 3D views that are not templates, the one its
+    /// Publish Settings (or Starting View, or `{3D}`) open, and the GlobalIds
+    /// of the exported elements each one hides ([`ExportRun::views`],
+    /// `rvt-ifc --views-json`, [`publish_set`](super::publish_set)). The
+    /// model is not changed. Off by default: it is one more pass over the
+    /// view records.
+    pub views: bool,
 }
 
 impl Default for ExportOptions {
@@ -168,6 +175,7 @@ impl Default for ExportOptions {
             export_decisions: false,
             site: false,
             hidden_in_view: None,
+            views: false,
         }
     }
 }
@@ -273,6 +281,14 @@ impl ExportOptions {
     #[must_use]
     pub fn with_hidden_in_view(mut self, view: Option<String>) -> Self {
         self.hidden_in_view = view;
+        self
+    }
+
+    /// Whether to list the 3D views and what each one hides
+    /// ([`Self::views`]).
+    #[must_use]
+    pub fn with_views(mut self, views: bool) -> Self {
+        self.views = views;
         self
     }
 }
@@ -702,6 +718,9 @@ pub struct ExportRun {
     pub unread: Vec<UnreadStream>,
     /// What the steps reported, in step order.
     pub notes: Vec<ExportNote>,
+    /// The project's 3D views and what each one hides, where
+    /// [`ExportOptions::views`] asked for them.
+    pub views: Option<super::publish_set::RevitViews>,
 }
 
 /// The model `rvt-ifc` writes the IFC from, built as `rvt-ifc` builds it, under
@@ -878,6 +897,17 @@ fn run_export_steps(
             control.check()?;
             Some((view.clone(), read))
         }
+    };
+
+    // The 3D views, the sets and the Publish Settings, read here for the same
+    // reason; what each view hides is worked out on the final model below.
+    let views_read = match (options.views, options.kind) {
+        (true, ExportKind::Document | ExportKind::DiagnosticProxies) => {
+            let read = super::publish_set::read(rf, limits, control);
+            control.check()?;
+            Some(read)
+        }
+        _ => None,
     };
 
     let scope = match (options.kind, options.saved_meshes) {
@@ -1172,10 +1202,12 @@ fn run_export_steps(
     // #1075: the steps above may have read more streams than the export did.
     record_unread_streams(&mut diagnostics, rf.unread_streams());
     let unread = rf.unread_streams().to_vec();
+    let views = views_read.map(|read| super::publish_set::build(read, &model));
     Ok(ExportRun {
         model,
         diagnostics,
         unread,
         notes,
+        views,
     })
 }

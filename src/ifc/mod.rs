@@ -100,6 +100,7 @@ mod mesh_volume;
 mod mesh_wall_quantities;
 mod multistory_stairs;
 pub mod pbr;
+pub mod publish_set;
 mod ramp_flights;
 pub mod revit_property_sets;
 pub mod revit_set_placement;

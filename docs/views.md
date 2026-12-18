@@ -62,6 +62,61 @@ one Revit 2027 project (three ElementIds hidden in `{3D}`, two of them
 exported elements) and one Revit 2022 project (one ElementId hidden, not an
 exported element).
 
+## The 3D views a project opens with (`rvt-ifc --views-json`)
+
+`rvt-ifc model.rvt --views-json views.json` writes, beside an IFC that is
+the same bytes as without it, every 3D view that is not a template, the view
+a viewer opens the model with, and for each view its camera and the GlobalIds
+of the exported elements it hides. A viewer can then open any 3D view on the
+one complete IFC (the stable, crate-private reader `rvt::ifc::publish_set`;
+no `unstable-research` feature). The view to open:
+
+1. the first 3D view of the project's **Publish Settings** (Revit's Publish
+   Settings dialog, as Autodesk Docs opens a published model). The ticked view
+   and sheet sets are an Extensible Storage entity on the `ProjectInfo`
+   element: schema `ExportViewSheetSetListSchema` (vendor ADSK, GUID
+   `57c66e83-4651-496b-aebb-69d085752c1b`), whose field
+   `ExportViewViewSheetSetIdList` lists the ElementIds of the ticked
+   `ViewSheetSet` elements. A set's `m_orderedViewSheetList.m_dbDrawingIds`
+   names its views and sheets by `DBDrawing` id, which a view names as its
+   `m_dbDrawingId`;
+2. otherwise the **Starting View** (`InitialViewSettings.m_initialViewId`),
+   where it is a 3D view;
+3. otherwise Revit's default 3D view `{3D}`, found as `--hidden-in-view`
+   finds it; with none of them, no view (every element shows).
+
+What a view hides: the elements hidden one by one (above) and the parts of a
+hidden whole; the elements whose category, or whose category's parent
+(`Stairs: Runs` → Stairs), the view turns off in Visibility/Graphics
+(`IckyExcludedCategoriesSetPtrWrapper.m_categoryIds` in the view's graph),
+and every model element where `m_modelsExcluded` turns model categories off.
+An element's category is the `Category` of its `Other` property set, else its
+record's `BuiltInCategory`. A view that has a view template holds the
+template's Visibility/Graphics settings in its own record: on the three
+Snowdon Towers 2024 samples every view with a template holds the very
+category list its template holds, so the view's own list is read and the
+template is named. The view's phase filter, view filters and section box are
+not applied, and each view lists them in `not_applied`.
+
+The camera is the `Viewer3d` record's (`Camera::from`), in the IFC's
+metres: `eye`, unit `direction` and `up`, `target` where Revit stores one on
+the looking axis, and `perspective`, which is `m_projMethodType` 2 (every
+camera view of the samples; every other 3D view stores 1).
+
+Measured on Autodesk's Snowdon Towers 2024 samples:
+
+| Sample | Publish Settings | Default view | 3D views | Hidden in the default |
+| --- | --- | --- | --- | --- |
+| HVAC | `HVAC Only` | `3D HVAC Layout` | 3 | 0 |
+| Structural | `BIM 360` (12 3D views) | `Structure Only` | 13 | 0 |
+| Architectural | `Arch - All Sheets`, `Coordination` (5 3D views) | `Coord - Arch Walls` | 37 | 4,805 of 6,230 |
+
+Their Starting Views are sheets, so they play no part. One more pass over
+the view records adds about 5% to the export (19.6 s against 18.7 s on the
+architectural sample). On Revit 2015 to 2020 saves the Extensible Storage
+catalog does not decode: the Publish Settings are reported `not_read` and the
+Starting View or `{3D}` opens. Nothing here fails a conversion.
+
 ## Usage
 
 ```rust
