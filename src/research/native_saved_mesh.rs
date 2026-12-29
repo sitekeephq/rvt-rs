@@ -3735,6 +3735,45 @@ pub fn graphics_including_filtered<'a>(
 ) -> GraphicsMeshes {
     graphics_impl(g, resolver, detail_level, true, true, false)
 }
+/// Whether a `GPolyMesh`'s faceted topology of class `class` is read, and with
+/// `normals_flag` (its `m_normalsFlag`, `Some(None)` where it holds none)
+/// whether its normal binding is; `pre2023` for the graphics of a file of
+/// Revit 2015 to 2022.
+///
+/// - `FacetedTopology0` under binding 0 (no normals, or one per facet), in
+///   every release.
+/// - `FacetedTopology8` derives from `FacetedTopology0` and adds one array,
+///   `m_edgeVisFlagsArr`, which is not read: the points, normals and facets
+///   are the same fields. Read under binding 2 (one normal per facet) in every
+///   release, and only where every stored normal follows the winding
+///   ([`normals_follow_winding`], which the caller checks). On the 44 sample
+///   files of 2023 to 2027 its 183,078 stored normals are all within 0.1
+///   degree of the winding (RE-342); on a Revit 2027 structural model of
+///   3,179 elements it was the only unread part of the saved graphics of
+///   1,083 elements drawn as their record's box.
+/// - `FacetedTopology9` derives from `FacetedTopology1`, which declares what
+///   `FacetedTopology0` does, and adds the same array. No sample or held-out
+///   file of 2023 to 2027 has one, so it stays read only in the graphics of a
+///   file of Revit 2015 to 2022 (`graphics_pre2023`: no export reads those),
+///   under binding 2 with the same winding check.
+///
+/// Every other class, binding and release stays refused.
+fn faceted_topology_read(class: &str, normals_flag: Option<Option<u64>>, pre2023: bool) -> bool {
+    let class_read = match class {
+        "FacetedTopology0" | "FacetedTopology8" => true,
+        "FacetedTopology9" => pre2023,
+        _ => false,
+    };
+    class_read
+        && match normals_flag {
+            None => true,
+            Some(flag) => matches!(
+                (class, flag),
+                ("FacetedTopology0", Some(0)) | ("FacetedTopology8" | "FacetedTopology9", Some(2))
+            ),
+        }
+}
+
 fn graphics_impl<'a>(
     g: &'a ObjectGraph,
     resolver: &dyn Fn(u64) -> Option<&'a ObjectGraph>,
@@ -3870,20 +3909,11 @@ fn graphics_impl<'a>(
                     .resolve(oi, &obj.fields["m_pFacetedTopology"])?
                     .context("faceted topology")?;
                 let topology = &g.objects[ti];
-                // FacetedTopology9 derives from FacetedTopology1, which declares
-                // what FacetedTopology0 does (both derive from
-                // FloatFacetedTopology and hold `m_facetsArr`), and adds one
-                // more array, `m_edgeVisFlagsArr`, which is not read (RE-342).
-                // The same fields serve: points, normals and facets. It is read
-                // only in the graphics of a file of Revit 2015 to 2022
-                // (`pre2023`, `graphics_pre2023`: no export reads those), under
-                // normal binding 2 only, and only where every stored normal
-                // follows the winding; every other class, binding and release
-                // stays refused.
+                // Which classes and normal bindings are read:
+                // [`faceted_topology_read`].
                 let topology_class = topology.class_name.as_str();
                 ensure!(
-                    topology_class == "FacetedTopology0"
-                        || (pre2023 && topology_class == "FacetedTopology9"),
+                    faceted_topology_read(topology_class, None, pre2023),
                     "unsupported faceted topology"
                 );
                 let f = &topology.fields;
@@ -3900,9 +3930,10 @@ fn graphics_impl<'a>(
                     .map(point::<3>)
                     .collect::<Result<Vec<_>>>()?;
                 ensure!(
-                    matches!(
-                        (topology_class, f["m_normalsFlag"].as_u64()),
-                        ("FacetedTopology0", Some(0)) | ("FacetedTopology9", Some(2))
+                    faceted_topology_read(
+                        topology_class,
+                        Some(f["m_normalsFlag"].as_u64()),
+                        pre2023
                     ),
                     "unsupported normal binding"
                 );
@@ -3921,7 +3952,7 @@ fn graphics_impl<'a>(
                         Ok(t)
                     })
                     .collect::<Result<Vec<_>>>()?;
-                if topology_class == "FacetedTopology9" {
+                if topology_class != "FacetedTopology0" {
                     ensure!(
                         normals_follow_winding(&vertices, &triangles, &normals),
                         "stored normals do not follow the winding"
@@ -4050,6 +4081,7 @@ fn transform(p: &mut Primitive, m: [[f64; 4]; 4]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::faceted_topology_read;
     use super::{
         COORDINATED_LIMIT, EDGE_SAGITTA, EdgeLimits, Keep, PLANAR_FACE_POINT_BUDGET,
         PLANAR_WORK_BUDGET, RING_TOUCHING, StepLength, area, band_mesh, cross, distance_to_chord,
@@ -4063,6 +4095,50 @@ mod tests {
     use std::f64::consts::{FRAC_PI_2, PI};
 
     const TOLERANCE: f64 = 1e-7;
+
+    #[test]
+    fn faceted_topology_classes_and_bindings_read() {
+        for pre2023 in [false, true] {
+            assert!(faceted_topology_read(
+                "FacetedTopology0",
+                Some(Some(0)),
+                pre2023
+            ));
+            assert!(faceted_topology_read(
+                "FacetedTopology8",
+                Some(Some(2)),
+                pre2023
+            ));
+            assert!(!faceted_topology_read(
+                "FacetedTopology0",
+                Some(Some(2)),
+                pre2023
+            ));
+            assert!(!faceted_topology_read(
+                "FacetedTopology8",
+                Some(Some(0)),
+                pre2023
+            ));
+            assert!(!faceted_topology_read(
+                "FacetedTopology8",
+                Some(None),
+                pre2023
+            ));
+            assert!(!faceted_topology_read("FacetedTopology1", None, pre2023));
+            assert!(!faceted_topology_read("FacetedTopology7", None, pre2023));
+        }
+        assert!(faceted_topology_read(
+            "FacetedTopology9",
+            Some(Some(2)),
+            true
+        ));
+        assert!(!faceted_topology_read("FacetedTopology9", None, false));
+        assert!(!faceted_topology_read(
+            "FacetedTopology9",
+            Some(Some(2)),
+            false
+        ));
+    }
 
     // The ring split on a fresh face's work, the real budget.
     fn split(loops: &[Vec<[f64; 2]>]) -> Option<Vec<Vec<[f64; 2]>>> {
