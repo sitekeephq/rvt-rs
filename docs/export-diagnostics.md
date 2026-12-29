@@ -194,6 +194,17 @@ drawn from that reader, or one of its other `*Source` property values
 | `native_area_plan_topology` | `area_plan_topology` | `native` | An Area drawn from the loop of Revit's own plan topology (`SpaceOutlineSource` `area_plan_topology`, or `area_plan_topology_unchecked` on Revit 2025 to 2027 and on an Area drawn from lines whose partition copies disagree, RE-333, #1434; the reader and its parts are the same). `parts`: the current native record of the Area itself (its `RoomElem`: the circuit it names and its point), of the `LevelRoomPlan` that holds the circuit (the circuit's sides, its holes and its saved area) and of each area boundary line that bounds the region, its holes' too (its `CurveElem`: the curve and the area rule's offsets), each at the place its group puts it in its partition (the record's ElementId, then its length and body). The region is rebuilt from these records alone, so the partition frames of the lines are not listed. An Area one of whose records has no place (its group's bytes are not the partition's own consecutive bytes) has no `area_plan_topology` source. The reader's name is the `SpaceOutlineSource` value `area_plan_topology` on purpose; the Area's `BodySource` and `ProfileSource` are `native_area_plan_topology`, so that one value says which readers sourced it. |
 | `native_slab_shape_edit` | `native_slab_shape` | `native` | The header of the floor's current native record, whose `SlabShapeEditGStep` gives the plane of its top (#1384, RE-336). The element's `selected_frame` names the frame whose box gives its base and placement, and `sketch_lines` and `sketch_list` its outline, as for a floor (`selected_frame_box` where no reader noted the outline's lines). |
 
+A beam drawn along its line (`partition_beam_axis`) as the rectangle its record
+box leaves, whose own whole saved mesh is that rectangle's prism (as wide and
+as deep across its line, and filling it over its run, each within 0.5%), says
+so with `SectionShape` `Rectangle`: the rectangle is then the beam's section,
+not only its box's. The saved-mesh pass writes it, which reads the beam's
+graphics for its quantities anyway (RE-423); it has no provenance source of
+its own. A beam notched or cut by a join the records do not give fills 0.77
+to 0.995 of its rectangle and keeps no `SectionShape`. On a Revit 2027
+structural model 745 of its 911 such beams have it, and on Autodesk's 2027
+`rstbasicsampleproject` all 106.
+
 Every `BodySource` above has a reader that notes its copy. One value a body's
 box quantities read has none: the two sides of a rectangular column's section,
 the type's `b` and `h` entries. They are compared with the body's box and decide
@@ -940,16 +951,24 @@ Every element that reached a storey says how, in `StoreyBindSource`:
 | `record_level_reference` | the Level ElementId the record names (#219) |
 | `record_base_elevation` | the record's base face equals a storey elevation (#213) |
 | `record_top_elevation` | the record's top face equals one — plates hang below their level (#212) |
+| `record_box_base_storey_range` | none of the above placed it and its body is its record's box or stands on the box's base: the storey whose range holds the box's lowest point |
 
-The property's *absence* is the honest unbound state. An unbound element is
-contained in the `IfcBuilding`, which says "in this building, storey unknown";
-it is never written into the first storey, because that would state a
-containment nothing measured.
+The last is the rule Revit's own IFC export applies to an element its Level
+does not place, such as a DirectShape, which has no Level (revit-ifc,
+`PlacementSetter`): a storey's range runs from 10 cm below its elevation to
+10 cm below the next storey's, and an element below every storey goes to the
+lowest. On a Revit 2027 structural model it placed all 690 elements that
+were in no storey, every one a DirectShape (633 beams, the rest slabs,
+footings, walls, columns and a stair).
+
+The property's *absence* is the unbound state. An unbound element is
+contained in the `IfcBuilding`, which says "in this building, storey unknown".
 
 Where the storeys' names come from Level records, a line of `warnings` counts
 the exported elements by how they reached their storey: through the Level
-ElementId, through a measured elevation match (either face), in a storey with
-no `StoreyBindSource`, and in no storey. A part of an aggregate, such as a
+ElementId, through a measured elevation match (either face), through the
+lowest point of their record box, in a storey with no `StoreyBindSource`, and
+in no storey. A part of an aggregate, such as a
 curtain wall's panel, is placed through its whole and is not counted. Where the Level ElementId placed every element, the line says "all
 N element(s)"; a join that placed none is not named.
 
