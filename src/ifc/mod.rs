@@ -1844,6 +1844,9 @@ fn export_rvt_doc_reporting(
         &mut storey_properties,
         no_building_story,
     );
+    // An element whose record names no Level (a DirectShape) goes where
+    // Revit's own export puts it: by the lowest point of its box.
+    apply_box_base_storeys(&mut entities, &building_storeys);
     // B63: a room's furniture, fixtures and equipment are contained in its
     // space, which needs both on their storeys.
     export_content::contain_in_spaces(&mut entities);
@@ -3778,6 +3781,97 @@ fn apply_partition_level_storeys(
 /// Value of [`STOREY_BIND_SOURCE_PROPERTY`] for the #219 join.
 pub(crate) const STOREY_BIND_RECORD_LEVEL_REFERENCE: &str = "record_level_reference";
 
+/// Value of [`STOREY_BIND_SOURCE_PROPERTY`] for an element placed by the
+/// lowest point of its record box ([`apply_box_base_storeys`]).
+pub(crate) const STOREY_BIND_BOX_BASE: &str = "record_box_base_storey_range";
+
+/// How far below a storey's elevation an element's lowest point may be and
+/// the element still be on that storey, feet: 10 cm, as Revit's own IFC export
+/// extends each level downwards (revit-ifc, `LevelUtil.GetLevelExtension`).
+const STOREY_BOX_BASE_EXTENSION_FEET: f64 = 10.0 / (12.0 * 2.54);
+
+/// The storey the lowest point `base_feet` of an element falls in, the way
+/// Revit's IFC export places an element whose Level does not place it
+/// (revit-ifc, `PlacementSetter`: the element's bounding box minimum against
+/// each level's range, from [`STOREY_BOX_BASE_EXTENSION_FEET`] below its
+/// elevation to as far below the next one): the highest storey whose range
+/// starts at or under it, or the lowest storey for an element below every
+/// storey. None without storeys or for a base that is not finite.
+fn storey_index_for_box_base(storeys: &[Storey], base_feet: f64) -> Option<usize> {
+    if !base_feet.is_finite() {
+        return None;
+    }
+    let start = |storey: &Storey| storey.elevation_feet - STOREY_BOX_BASE_EXTENSION_FEET;
+    let lowest = storeys
+        .iter()
+        .enumerate()
+        .filter(|(_, storey)| storey.elevation_feet.is_finite())
+        .min_by(|a, b| a.1.elevation_feet.total_cmp(&b.1.elevation_feet))?
+        .0;
+    let within = storeys
+        .iter()
+        .enumerate()
+        .filter(|(_, storey)| storey.elevation_feet.is_finite() && start(storey) <= base_feet)
+        .max_by(|a, b| a.1.elevation_feet.total_cmp(&b.1.elevation_feet))
+        .map(|(index, _)| index);
+    Some(within.unwrap_or(lowest))
+}
+
+/// Contains each element that no join placed and whose body is its record's
+/// box (or stands on its base: [`record_base_elevation_feet`]) in the storey
+/// its box's lowest point falls in ([`storey_index_for_box_base`]). Revit
+/// gives a DirectShape no Level, so its record names none and the #219 and
+/// #213 joins leave it in the building; Revit's export contains it in a
+/// storey by its box, and so does this. A part of an aggregate is placed
+/// through its whole and is left alone.
+fn apply_box_base_storeys(entities: &mut [entities::IfcEntity], building_storeys: &[Storey]) {
+    if building_storeys.is_empty() {
+        return;
+    }
+    let parts: std::collections::HashSet<usize> = entities
+        .iter()
+        .filter_map(|entity| match entity {
+            entities::IfcEntity::Aggregate { parts, .. } => Some(parts.iter().copied()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    for (index, entity) in entities.iter_mut().enumerate() {
+        if parts.contains(&index)
+            || !matches!(
+                entity,
+                entities::IfcEntity::BuildingElement {
+                    storey_index: None,
+                    host_element_index: None,
+                    ..
+                }
+            )
+        {
+            continue;
+        }
+        let Some(base) = record_base_elevation_feet(entity) else {
+            continue;
+        };
+        let Some(found) = storey_index_for_box_base(building_storeys, base) else {
+            continue;
+        };
+        if let entities::IfcEntity::BuildingElement {
+            storey_index,
+            property_set,
+            ..
+        } = entity
+        {
+            *storey_index = Some(found);
+            if let Some(set) = property_set.as_mut() {
+                set.properties.push(entities::Property {
+                    name: STOREY_BIND_SOURCE_PROPERTY.into(),
+                    value: entities::PropertyValue::Text(STOREY_BIND_BOX_BASE.into()),
+                });
+            }
+        }
+    }
+}
+
 /// #219 / RE-27: contain each element in the storey of the Revit
 /// `Level` its partition element record names.
 ///
@@ -3841,6 +3935,9 @@ struct StoreyBindCounts {
     level_reference: usize,
     /// Through a measured base or top elevation (#213, #212).
     elevation: usize,
+    /// Through the lowest point of its record box, as Revit's export
+    /// places an element its Level does not.
+    box_base: usize,
     /// In a storey with no `StoreyBindSource`.
     other: usize,
     /// In no storey: contained in the building.
@@ -3854,7 +3951,8 @@ impl StoreyBindCounts {
     fn sentence(&self) -> String {
         const LEVEL_REFERENCE: &str = "reached their storey through the Level ElementId their \
              own element record names (#219, RE-27; the base constraint where it names two, RE-59)";
-        let total = self.level_reference + self.elevation + self.other + self.unbound;
+        let total =
+            self.level_reference + self.elevation + self.box_base + self.other + self.unbound;
         if self.level_reference == total {
             return format!("all {total} element(s) {LEVEL_REFERENCE}.");
         }
@@ -3866,6 +3964,12 @@ impl StoreyBindCounts {
             clauses.push(format!(
                 "{} through a measured elevation match (#213)",
                 self.elevation
+            ));
+        }
+        if self.box_base > 0 {
+            clauses.push(format!(
+                "{} through the lowest point of their record box, their record naming no Level",
+                self.box_base
             ));
         }
         if self.other > 0 {
@@ -5084,6 +5188,7 @@ pub(crate) fn build_export_diagnostics_and_decisions(
                     Some(_),
                     Some(STOREY_BIND_RECORD_ELEVATION | STOREY_BIND_RECORD_TOP_ELEVATION),
                 ) => storey_binds.elevation += 1,
+                (Some(_), Some(STOREY_BIND_BOX_BASE)) => storey_binds.box_base += 1,
                 (Some(_), _) => storey_binds.other += 1,
             }
         }
@@ -6573,5 +6678,95 @@ fn export_confidence_summary(
         has_diagnostic_proxies,
         warning_count,
         unexported_element_records,
+    }
+}
+
+#[cfg(test)]
+mod box_base_storey_tests {
+    use super::*;
+
+    fn storeys() -> Vec<Storey> {
+        [("Basement", -10.0), ("Ground", 0.0), ("First", 12.0)]
+            .into_iter()
+            .map(|(name, elevation_feet)| Storey {
+                name: name.into(),
+                elevation_feet,
+            })
+            .collect()
+    }
+
+    fn boxed(base_feet: f64, storey_index: Option<usize>) -> entities::IfcEntity {
+        entities::IfcEntity::BuildingElement {
+            ifc_type: "IFCBEAM".into(),
+            name: "test".into(),
+            type_guid: Some("1".into()),
+            predefined_type: None,
+            storey_index,
+            material_index: None,
+            property_set: Some(entities::PropertySet {
+                name: "RvtElementRecordGeometry".into(),
+                properties: vec![entities::Property {
+                    name: "BodySource".into(),
+                    value: entities::PropertyValue::Text(RECORD_BBOX_BODY_SOURCE.into()),
+                }],
+            }),
+            location_feet: Some([0.0, 0.0, base_feet]),
+            rotation_radians: None,
+            extrusion: None,
+            host_element_index: None,
+            material_layer_set_index: None,
+            material_profile_set_index: None,
+            solid_shape: None,
+            representation_map_index: None,
+        }
+    }
+
+    fn bound(entity: &entities::IfcEntity) -> (Option<usize>, Option<&str>) {
+        let entities::IfcEntity::BuildingElement { storey_index, .. } = entity else {
+            unreachable!()
+        };
+        (*storey_index, storey_bind_source(entity))
+    }
+
+    #[test]
+    fn a_box_base_falls_in_the_storey_whose_range_holds_it() {
+        let s = storeys();
+        assert_eq!(storey_index_for_box_base(&s, 5.0), Some(1));
+        assert_eq!(storey_index_for_box_base(&s, 0.0), Some(1));
+        assert_eq!(
+            storey_index_for_box_base(&s, -0.2),
+            Some(1),
+            "within 10 cm below"
+        );
+        assert_eq!(storey_index_for_box_base(&s, -0.5), Some(0));
+        assert_eq!(storey_index_for_box_base(&s, 11.9), Some(2));
+        assert_eq!(storey_index_for_box_base(&s, 40.0), Some(2));
+        assert_eq!(
+            storey_index_for_box_base(&s, -30.0),
+            Some(0),
+            "below all: lowest"
+        );
+        assert_eq!(storey_index_for_box_base(&s, f64::NAN), None);
+        assert_eq!(storey_index_for_box_base(&[], 5.0), None);
+    }
+
+    #[test]
+    fn only_unplaced_boxed_elements_outside_an_aggregate_are_placed() {
+        let mut entities = vec![
+            boxed(5.0, None),
+            boxed(5.0, Some(0)),
+            boxed(13.0, None),
+            entities::IfcEntity::Aggregate {
+                whole: 0,
+                parts: vec![2],
+            },
+        ];
+        apply_box_base_storeys(&mut entities, &storeys());
+        assert_eq!(bound(&entities[0]), (Some(1), Some(STOREY_BIND_BOX_BASE)));
+        assert_eq!(bound(&entities[1]), (Some(0), None));
+        assert_eq!(bound(&entities[2]), (None, None));
+        let mut none = vec![boxed(5.0, None)];
+        apply_box_base_storeys(&mut none, &[]);
+        assert_eq!(bound(&none[0]), (None, None));
     }
 }
