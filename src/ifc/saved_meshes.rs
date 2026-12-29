@@ -733,6 +733,9 @@ fn attach_impl(
     let kept_ends = rf.mullion_kept_ends();
     // RE-423: what each beam's mesh gives of its base quantities.
     let mut beams: Vec<(usize, BeamQuantities)> = Vec::new();
+    // The beams drawn along their line as a rectangle that their own whole
+    // saved mesh fills, edge for edge: the rectangle is their section.
+    let mut rectangle_beams: Vec<usize> = Vec::new();
     // RE-424: what each column's mesh gives of its base quantities.
     let mut columns: Vec<(usize, ColumnQuantities)> = Vec::new();
     // RE-416: the volume of each column's mesh, whatever its faces.
@@ -861,11 +864,21 @@ fn attach_impl(
                 {
                     report.candidates += 1;
                     mesh_body = Some([*index]);
-                } else if let Some(found) = whole
-                    .then(|| beam_mesh_quantities(&element.meshes.primitives))
-                    .flatten()
-                {
-                    beams.push((*index, found));
+                } else {
+                    if whole
+                        && mesh_fills_beam_rectangle(
+                            &model.entities[*index],
+                            &element.meshes.primitives,
+                        )
+                    {
+                        rectangle_beams.push(*index);
+                    }
+                    if let Some(found) = whole
+                        .then(|| beam_mesh_quantities(&element.meshes.primitives))
+                        .flatten()
+                    {
+                        beams.push((*index, found));
+                    }
                 }
             }
             // #1710: a column whose mesh is a vertical prism of another section
@@ -1102,6 +1115,7 @@ fn attach_impl(
     follow_mesh_span(model, &moved);
     add_mullion_surface_areas(model, &members);
     add_beam_quantities(model, &mut beams);
+    mark_rectangle_sections(model, &rectangle_beams);
     add_column_quantities(model, &mut columns);
     add_wall_quantities(model, &wall_quantities);
     add_plate_widths(model, &plate_widths);
@@ -1285,6 +1299,105 @@ fn beam_line_direction(entity: &IfcEntity) -> Option<[f64; 3]> {
         None => {
             let (sin, cos) = rotation_radians.unwrap_or(0.0).sin_cos();
             Some([cos, sin, 0.0])
+        }
+    }
+}
+
+/// How far a beam's saved mesh may differ from the rectangle it is drawn as,
+/// relative to the rectangle, and the rectangle still be its section: across
+/// the line, up, and in the share of the rectangle its volume fills over its
+/// run. A plain rectangular concrete beam's mesh fills it to within its
+/// single-precision corners (better than 1e-6 on a Revit 2027 structural model
+/// of 911 such beams, 841 of them); one notched or cut by a join the records do
+/// not give fills 0.83 to 0.98 of it and stays unmarked.
+const BEAM_RECTANGLE_TOLERANCE: f64 = 5e-3;
+
+/// The `SectionShape` of a beam drawn along its line as a rectangle that its
+/// own saved mesh confirms: as wide, as deep and as full as the rectangle.
+pub const RECTANGLE_SECTION_SHAPE: &str = "Rectangle";
+
+/// The width and depth across its line of the mesh `primitives` of `entity`, a
+/// beam drawn along its line: its extent level across the line and across it
+/// in its vertical plane, the axes [`box_section_holds_more`] reads. None where
+/// the line is missing or vertical, or the mesh has no vertex.
+fn beam_mesh_section(entity: &IfcEntity, primitives: &[Primitive]) -> Option<(f64, f64)> {
+    let d = beam_line_direction(entity)?;
+    let plan = d[0].hypot(d[1]);
+    if !plan.is_finite() || plan <= 0.0 {
+        return None;
+    }
+    let across = [-d[1] / plan, d[0] / plan, 0.0];
+    let up = [-d[2] * d[0] / plan, -d[2] * d[1] / plan, plan];
+    let extent = |axis: [f64; 3]| {
+        let (low, high) = primitives
+            .iter()
+            .flat_map(|primitive| primitive.vertices.iter())
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), v| {
+                let along = v[0] * axis[0] + v[1] * axis[1] + v[2] * axis[2];
+                (low.min(along), high.max(along))
+            });
+        let size = high - low;
+        (size.is_finite() && size > 0.0).then_some(size)
+    };
+    Some((extent(across)?, extent(up)?))
+}
+
+/// Whether `entity`, a beam drawn along its line as a plain rectangle of
+/// `SectionWidth` by `SectionDepth`, has a whole saved mesh `primitives` that is
+/// that rectangle's prism: as wide and as deep across its line, and filling it
+/// over its run, each within [`BEAM_RECTANGLE_TOLERANCE`]. The rectangle is then
+/// Revit's own section of the beam, not only the box its record leaves.
+fn mesh_fills_beam_rectangle(entity: &IfcEntity, primitives: &[Primitive]) -> bool {
+    let IfcEntity::BuildingElement {
+        property_set: Some(set),
+        ..
+    } = entity
+    else {
+        return false;
+    };
+    if !body_is_rectangle(entity) || has_property(set, "SectionShape") {
+        return false;
+    }
+    let length = |name: &str| {
+        set.properties
+            .iter()
+            .find(|property| property.name == name)
+            .and_then(|property| match property.value {
+                PropertyValue::LengthFeet(value) => Some(value),
+                _ => None,
+            })
+    };
+    let (Some(width), Some(depth)) = (length("SectionWidth"), length("SectionDepth")) else {
+        return false;
+    };
+    let near = |found: f64, wanted: f64| {
+        wanted.is_finite()
+            && wanted > 0.0
+            && (found - wanted).abs() <= BEAM_RECTANGLE_TOLERANCE * wanted
+    };
+    let Some((mesh_width, mesh_depth)) = beam_mesh_section(entity, primitives) else {
+        return false;
+    };
+    near(mesh_width, width)
+        && near(mesh_depth, depth)
+        && beam_section_fill(entity, primitives).is_some_and(|fill| near(fill, 1.0))
+}
+
+/// Writes `SectionShape` [`RECTANGLE_SECTION_SHAPE`] on each beam of `found`,
+/// whose saved mesh confirms the rectangle it is drawn as.
+fn mark_rectangle_sections(model: &mut IfcModel, found: &[usize]) {
+    for &index in found {
+        if let Some(IfcEntity::BuildingElement {
+            property_set: Some(set),
+            ..
+        }) = model.entities.get_mut(index)
+        {
+            if !has_property(set, "SectionShape") {
+                set.properties.push(Property {
+                    name: "SectionShape".into(),
+                    value: PropertyValue::Text(RECTANGLE_SECTION_SHAPE.into()),
+                });
+            }
         }
     }
 }
@@ -3110,6 +3223,80 @@ mod hollow_and_overrun_tests {
         let entity = element("IFCBEAM", vec![], Extrusion::rectangle(6.0, 8.0, 20.0));
         let mesh = [box_primitive([0.0, 0.0, 0.0], [20.0, 1.0, 1.0], false)];
         assert!(!box_holds_hollow_mesh(&entity, &mesh));
+    }
+
+    #[test]
+    fn a_mesh_that_is_the_rectangles_prism_confirms_it() {
+        // Cut back at both joins, as Revit draws a beam framing into columns.
+        let mesh = [box_primitive([0.7, 0.0, 0.0], [19.3, 6.0, 8.0], false)];
+        assert!(mesh_fills_beam_rectangle(&beam(), &mesh));
+        let mut model = IfcModel {
+            entities: vec![beam()],
+            ..Default::default()
+        };
+        mark_rectangle_sections(&mut model, &[0]);
+        mark_rectangle_sections(&mut model, &[0]);
+        let IfcEntity::BuildingElement {
+            property_set: Some(set),
+            ..
+        } = &model.entities[0]
+        else {
+            unreachable!()
+        };
+        let shapes: Vec<_> = set
+            .properties
+            .iter()
+            .filter(|property| property.name == "SectionShape")
+            .collect();
+        assert_eq!(shapes.len(), 1);
+        assert!(
+            matches!(&shapes[0].value, PropertyValue::Text(text) if text == RECTANGLE_SECTION_SHAPE)
+        );
+    }
+
+    #[test]
+    fn a_mesh_of_another_size_or_a_notch_does_not_confirm_the_rectangle() {
+        // Shallower than the rectangle (a slab cuts its top).
+        let shallow = [box_primitive([0.0, 0.0, 0.0], [20.0, 6.0, 7.0], false)];
+        assert!(!mesh_fills_beam_rectangle(&beam(), &shallow));
+        // Narrower.
+        let narrow = [box_primitive([0.0, 0.5, 0.0], [20.0, 6.0, 8.0], false)];
+        assert!(!mesh_fills_beam_rectangle(&beam(), &narrow));
+        // As wide and deep, but hollow: it fills a fraction of it.
+        let hollow = [
+            box_primitive([0.0, 0.0, 0.0], [20.0, 6.0, 8.0], false),
+            box_primitive([0.0, 0.5, 0.5], [20.0, 5.5, 7.5], true),
+        ];
+        assert!(!mesh_fills_beam_rectangle(&beam(), &hollow));
+    }
+
+    #[test]
+    fn a_beam_with_a_section_shape_or_another_profile_is_not_confirmed() {
+        let mesh = [box_primitive([0.0, 0.0, 0.0], [20.0, 6.0, 8.0], false)];
+        let i_beam = element(
+            "IFCBEAM",
+            vec![
+                length("SectionWidth", 6.0),
+                length("SectionDepth", 8.0),
+                Property {
+                    name: "SectionShape".into(),
+                    value: PropertyValue::Text("I".into()),
+                },
+            ],
+            Extrusion::rectangle(6.0, 8.0, 20.0),
+        );
+        assert!(!mesh_fills_beam_rectangle(&i_beam, &mesh));
+        let mut circle = beam();
+        if let IfcEntity::BuildingElement {
+            extrusion: Some(extrusion),
+            ..
+        } = &mut circle
+        {
+            extrusion.profile_override = Some(ProfileDef::Circle { radius_feet: 3.0 });
+        }
+        assert!(!mesh_fills_beam_rectangle(&circle, &mesh));
+        let no_sizes = element("IFCBEAM", vec![], Extrusion::rectangle(6.0, 8.0, 20.0));
+        assert!(!mesh_fills_beam_rectangle(&no_sizes, &mesh));
     }
 
     /// A wall along x, 20 ft long, 1 ft thick, 10 ft high.
